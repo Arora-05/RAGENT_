@@ -1,5 +1,5 @@
 # E-Commerce Intelligence Agent
-https://ragentdeployment-c440x0609.vercel.app/
+https://ragent-seven.vercel.app/
 
 ## i. Overview
 **What it does:** This project is a production-grade multi-agent system that allows business analysts to ask natural-language questions about their e-commerce operations. It intelligently translates English into executable data queries, creating synthesized insights by routing requests between internal SQL databases, internal unstructured vector embeddings, and the live web.
