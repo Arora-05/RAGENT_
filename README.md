@@ -1,264 +1,132 @@
-# E-commerce Intelligence Agent
+# E-Commerce Intelligence Agent
 
-A production-quality multi-agent system that lets business analysts ask
-natural-language questions about their e-commerce operations and receive
-synthesised insights combining structured metrics with qualitative customer
-signals.
+## i. Overview
+**What it does:** This project is a production-grade multi-agent system that allows business analysts to ask natural-language questions about their e-commerce operations. It intelligently translates English into executable data queries, creating synthesized insights by routing requests between internal SQL databases, internal unstructured vector embeddings, and the live web.
 
-## Architecture
+**Problem solved:** Modern e-commerce platforms struggle with siloed data. Analysts are typically forced to manually construct complex SQL queries for sales metrics, review dense unstructured customer feedack spreadsheets manually, and then separately scour Google for industry benchmarks. This AI agent unifies internal structured querying, unstructured RAG (Retrieval-Augmented Generation), and external market research into a single, cohesive conversational interface.
 
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│                       STREAMLIT UI LAYER                            │
-│         Chat interface with streaming + session history              │
-│         Tool activity panel + token usage sidebar                    │
-└──────────────────────────────┬──────────────────────────────────────┘
-                               │ user question
-                               ▼
-┌─────────────────────────────────────────────────────────────────────┐
-│                     PRIMARY AGENT (Orchestrator)                     │
-│                                                                      │
-│  LangChain AgentExecutor (LCEL ReAct pattern) with:                 │
-│  • ConversationSummaryBufferMemory (persists across tool calls)      │
-│  • Structured tool routing via tool descriptions                     │
-│  • Model: gemini-2.5-flash-lite (primary orchestrator)            │
-│  • Sub-agent model: gemini-2.5-flash-lite (SQL gen/classification)  │
-│                                                                      │
-│  The primary agent NEVER answers from its own parametric knowledge.  │
-│  It ALWAYS delegates to one or more tools, then synthesises.        │
-└─────┬──────────────────┬──────────────────────┬────────────────────┘
-      │                  │                       │
-      ▼                  ▼                       ▼
-┌──────────┐    ┌─────────────────┐    ┌──────────────────┐
-│  RAG     │    │   SQL AGENT     │    │  TAVILY SEARCH   │
-│  TOOLS   │    │   TOOLS         │    │  TOOL            │
-│          │    │                 │    │                  │
-│ Tool 1:  │    │ Tool 3:         │    │ Tool 5:          │
-│ Omni-    │    │ ecommerce_sql_  │    │ web_market_      │
-│ channel  │    │ query           │    │ search           │
-│ Feedback │    │ (row-level      │    │ (live web data,  │
-│ Search   │    │  lookups)       │    │  benchmarks,     │
-│          │    │                 │    │  competitors)    │
-│ Tool 2:  │    │ Tool 4:         │    │                  │
-│ Marketing│    │ ecommerce_      │    │ Gemini Flash     │
-│ Content  │    │ analytics_query │    │ for query        │
-│ Search   │    │ (aggregations,  │    │ reformulation    │
-│          │    │  cohorts, ROI)  │    │                  │
-│ Gemini   │    │ Gemini Flash    │    └──────────────────┘
-│ Flash +  │    │ for SQL gen +   │
-│ local    │    │ local reranker  │
-│ reranker │    │                 │
-└──────────┘    └─────────────────┘
-      │                  │                       │
-      └──────────────────┴───────────────────────┘
-                         │ all tool results
-                         ▼
-              Primary agent (Gemini Flash Lite) synthesises
-              all tool outputs into final answer
-                         │
-                         ▼
-              Streamlit streams answer to UI
-              Memory updated with Q+A pair
-```
+**Intended users:** E-Commerce Business Analysts, Revenue Operations Teams, Marketing Managers, and Product Managers.
 
-## Tech Stack
+## ii. Features
+- **Conversational Memory (`ConversationSummaryBufferMemory`):** Preserves multi-turn conversation context. Users can ask follow-up questions (e.g. "What about for last week?") or clarify previous ambiguous queries without losing the execution thread.
+- **Autonomous Tool Routing (ReAct Framework):** The agent acts as an orchestrator, semantically classifying queries to automatically invoke the correct tools:
+  - `ecommerce_sql_query`: Runs generated PostgreSQL queries against internal metrics.
+  - `marketing_content_search`: Uses RAG vector search to find unstructured customer feedback.
+  - `web_market_search`: Scrapes external web data via Tavily for intelligence scaling.
+- **Domain Constraint System:** Web Search requests are strictly restricted by our LLM Sub-Agent; non-business or non-ecommerce queries are automatically rejected, keeping the agent highly focused and preventing enterprise prompt-injection abuse.
+- **High-Performance Real-Time Streaming:** Built with a custom FastAPI asynchronous loop utilizing Server-Sent Events (SSE). This allows the frontend to instantly render step-by-step tool invocations and LLM thinking streams natively in real-time, just like enterprise ChatGPT.
+- **Dynamic Right-Panel Analysis & Snapshots:** Saves execution snapshots directly onto the message objects. Users can seamlessly swap between historic conversation logs and instantly re-hydrate the UI to see exactly what exact SQL payload or Web Search was run for that specific historical question.
 
-| Component          | Technology                                      |
-|--------------------|------------------------------------------------|
-| UI                 | Streamlit 1.39+ (st.chat_message + streaming)  |
-| Primary Agent      | LangChain AgentExecutor (LCEL ReAct pattern)   |
-| Tools              | LangChain @tool decorated functions            |
-| Memory             | ConversationSummaryBufferMemory (LangChain)    |
-| Primary LLM        | Google Gemini — gemini-2.5-flash-lite          |
-| Sub-agent LLM      | Google Gemini — gemini-2.5-flash-lite          |
-| LLM Class          | ChatGoogleGenerativeAI (langchain-google-genai)|
-| Embeddings         | sentence-transformers all-MiniLM-L6-v2 (local) |
-| Reranker           | cross-encoder/ms-marco-MiniLM-L-6-v2 (local)  |
-| Vector Search      | Supabase pgvector via RPC functions            |
-| Structured Queries | Supabase Python client (parameterised only)    |
-| Web Search         | Tavily Search API                              |
-| Validation         | Pydantic v2 on all tool inputs and outputs     |
-| Config             | pydantic-settings + .env file                  |
-| Caching            | diskcache (disk-backed, no Redis needed)       |
+## iii. Install and run instructions
 
-## Prerequisites
+**Prerequisites:** 
+- Python 3.11+
+- Node.js 18+ (with `npm`)
+- Free API Keys for Gemini and Tavily
+- A Supabase Project (PostgreSQL database)
 
-1. **Python 3.10+** installed
-2. **Supabase project** with the schema and RPC functions set up
-3. **Google Gemini API key** — free at https://aistudio.google.com/app/apikey
-4. **Tavily API key** — free tier at https://app.tavily.com
+### Step 1: Database Setup (Supabase)
+For data isolation and security, we do not expose our internal `.env` API keys. To run this project locally, you will spin up a mirror database natively in seconds:
+1. Create a free account and project at [Supabase](https://supabase.com/).
+2. Navigate to the **SQL Editor** in your new Supabase dashboard, paste the entire contents of the `database_schema.sql` file located at the root of this repository, and click **Run**. This instantly builds your structured and `pgvector` tables.
+3. From your Supabase **Project Settings -> API**, copy your **URL** and **Service Role Key**.
 
-## Setup
-
-### 1. Clone and install dependencies
-
+### Step 2: Environment Configuration
+Copy the `.env.example` file to create your own localized `.env` configuration file at the root of the project:
 ```bash
-git clone <repo-url>
-cd natwest-hackathon
+cp .env.example .env
+```
+Open `.env` and fill out the required credentials:
+- `SUPABASE_URL` and `SUPABASE_SERVICE_KEY`: Paste the credentials retrieved in Step 1.
+- `GOOGLE_API_KEY`: Get a free key from [Google AI Studio](https://aistudio.google.com/app/apikey).
+- `TAVILY_API_KEY`: Get a free key from [Tavily](https://app.tavily.com/).
+
+### Step 3: Local Models & Data Auto-Population
+Instead of manually uploading CSVs, we have provided an automated seeding pipeline. Now that your `.env` is configured with your Supabase credentials, run these two scripts from your terminal to completely build your mock database:
+```bash
+python scripts/seed_structured_data.py   # Uploads all 7 relational SQL tables
+python scripts/seed_vectors.py           # Embeds and uploads all RAG vector data
+```
+
+**What if the model doesn't download automatically?**
+The vector script uses `all-MiniLM-L6-v2` locally for document embeddings. It should download silently upon execution. If your environment blocks this, or if you wish to download it manually beforehand, run:
+```bash
+pip install -U huggingface_hub
+huggingface-cli download sentence-transformers/all-MiniLM-L6-v2
+```
+
+### Step 4: Start the Backend (FastAPI)
+Create a virtual environment, install the python dependencies, and launch the Uvicorn server:
+```bash
 python -m venv .venv
-.venv\Scripts\activate        # Windows
-# source .venv/bin/activate   # macOS/Linux
+source .venv/bin/activate  # (On Windows use: .venv\Scripts\activate)
 pip install -r requirements.txt
+uvicorn api.main:app --reload --port 8000
 ```
+The backend API will run on `http://127.0.0.1:8000`.
 
-### 2. Configure environment
-
+### Step 5: Start the Frontend (React/Vite)
+In a completely new terminal window, navigate to the `frontend` directory, install the required node modules, and boot the frontend development server:
 ```bash
-copy .env.example .env
-# Edit .env with your actual API keys
+cd frontend
+npm install
+npm run dev
+```
+The User Interface application will successfully launch at `http://localhost:5173`. Open this URL in your web browser!
+
+## iv. Tech Stack
+- **Frontend Framework:** React 18, Vite, TypeScript, Zustand (for state management)
+- **Styling:** TailwindCSS, Framer Motion (micro-animations and UI overlays)
+- **Backend Framework:** Python 3.11, FastAPI, Uvicorn, asyncio (SSE streaming loops)
+- **AI/ML Orchestration:** LangChain (AgentExecutor, PromptTemplates)
+- **LLM Models:** Google `gemini-3.1-flash-lite-preview`
+- **Retrieval & Reranking:** HuggingFace `all-MiniLM-L6-v2`, `cross-encoder`
+- **Database:** Supabase (PostgreSQL with `pgvector` extension)
+- **External Web API:** Tavily Search API
+
+## v. Usage Examples
+
+**1. Asking for internal structured metrics:**
+> **Prompt:** "What was our highest selling product category last month?"
+> **Agent Action:** Automatically writes and executes a PostgreSQL query against your Supabase `orders` and `products` tables.
+> **Output:** Renders the exact sales volume and revenue by category, with the raw SQL code visible inside the right "Details" panel.
+
+**2. Asking for internal unstructured feedback:**
+> **Prompt:** "What are customers saying about our packaging?"
+> **Agent Action:** Bypasses SQL and runs a local semantic similarity embedding search down against the `pgvector` feedback database tables.
+> **Output:** Synthesizes the unstructured reviews into actionable bullet points.
+
+**3. Asking for external competitor benchmarks:**
+> **Prompt:** "What are the average shipping costs for online retailers in 2025?"
+> **Agent Action:** Bypasses internal databases entirely and uses the Tavily Sub-Agent to scrape the live web.
+> **Output:** Synthesizes the live search results, citing exactly where the data came from with numbered Internet URLs in the Detailed Thinking panel.
+
+## vi. Architecture Notes & Future Improvements
+
+**System Architecture**
+```mermaid
+graph TD;
+    UI[React Frontend] <-->|SSE Streaming| API[FastAPI Backend];
+    API --> Agent[LangChain Orchestrator];
+    Agent --> Classifier{Query Classifier};
+    
+    Classifier -->|Structured Analytics| SQL[SQL Tools];
+    Classifier -->|Unstructured| RAG[RAG Semantic Search];
+    Classifier -->|External Market| Web[Tavily Search Tool];
+    
+    SQL --> Supabase[(Supabase PostgreSQL)];
+    RAG --> Embed[all-MiniLM-L6-v2];
+    Embed --> Supabase;
+    Web --> Internet((Live Web Data));
 ```
 
-### 3. Run the Streamlit interface
+**Architecture Logic:**
+Our system uses an isolated dual-layer architecture. A React frontend interacts with the FastAPI backend via an asynchronous Server-Sent Event (SSE) stream. Inside FastAPI, questions are pre-processed by a "Classifier Sub-Agent". If the user's intent is clear, it is passed to the Primary LangChain Orchestrator, which uses the ReAct (Reasoning and Acting) framework to choose whether to invoke SQL, RAG, or Web search tools using discrete Python tool decorators.
 
-```bash
-streamlit run ui/streamlit_app.py
-```
+**Limitations:**
+- The SQL tool currently relies on a relatively rigid understanding of the Supabase schema context injected in the prompt (`src/agent/primary_agent.py`), which may struggle with highly complex multi-table joins if your database schema grows significantly.
+- The user session history is saved in the browser's persistent `localStorage`. While heavily isolated and secure, switching browsers or machines will reset the conversation thread since the history is not yet mirrored upstream to a database.
 
-The app will open at http://localhost:8501.
-
-### 4. Run tests
-
-```bash
-python -m pytest tests/ -v --tb=short
-```
-
-## Environment Variables Reference
-
-| Variable                 | Required | Default                              | Description                                |
-|--------------------------|----------|--------------------------------------|--------------------------------------------|
-| `SUPABASE_URL`           | ✅       | —                                    | Supabase project URL                       |
-| `SUPABASE_SERVICE_KEY`   | ✅       | —                                    | Supabase service-role key                  |
-| `GOOGLE_API_KEY`         | ✅       | —                                    | Google Gemini API key                      |
-| `TAVILY_API_KEY`         | ✅       | —                                    | Tavily web search API key                  |
-| `PRIMARY_MODEL`          | ❌       | `gemini-3.1-flash-lite-preview`              | Primary orchestrator model                 |
-| `SUB_AGENT_MODEL`        | ❌       | `gemini-3.1-flash-lite-preview`              | Sub-agent model (SQL gen, summarisation)   |
-| `PRIMARY_MAX_TOKENS`     | ❌       | `2048`                               | Max output tokens for primary model        |
-| `SUB_AGENT_MAX_TOKENS`   | ❌       | `600`                                | Max output tokens for sub-agent model      |
-| `EMBEDDING_MODEL`        | ❌       | `all-MiniLM-L6-v2`                  | SentenceTransformer model for embeddings   |
-| `RERANKER_MODEL`         | ❌       | `cross-encoder/ms-marco-MiniLM-L-6-v2` | CrossEncoder model for reranking        |
-| `RAG_RETRIEVE_K`         | ❌       | `20`                                 | Candidates from pgvector search            |
-| `RAG_RERANK_K`           | ❌       | `5`                                  | Results after reranking                    |
-| `MAX_SQL_ROWS`           | ❌       | `10`                                 | Max rows from SQL queries                  |
-| `TAVILY_SEARCH_DEPTH`    | ❌       | `advanced`                           | Tavily depth: `basic` or `advanced`        |
-| `TAVILY_MAX_RESULTS`     | ❌       | `5`                                  | Max web search results                     |
-| `CACHE_ENABLED`          | ❌       | `true`                               | Enable/disable disk cache                  |
-| `CACHE_DIR`              | ❌       | `.cache/responses`                   | Cache directory path                       |
-| `CACHE_TTL_SECONDS`      | ❌       | `3600`                               | Default cache TTL (1 hour)                 |
-| `TAVILY_CACHE_TTL_SECONDS`| ❌      | `1800`                               | Web search cache TTL (30 min)              |
-| `MEMORY_MAX_TOKEN_LIMIT` | ❌       | `2000`                               | Conversation memory token budget           |
-| `PHOENIX_ENABLED`        | ❌       | `false`                              | Arize Phoenix observability                |
-| `LOG_LEVEL`              | ❌       | `INFO`                               | Logging level                              |
-| `DEBUG`                  | ❌       | `false`                              | Verbose debug output                       |
-
-## Example Queries and Expected Tool Routing
-
-| # | Query | Tools Called |
-|---|-------|-------------|
-| 1 | "Why did our net profit margin drop 12% last month despite 20% more orders?" | `ecommerce_sql_query` + `omnichannel_feedback_search` |
-| 2 | "Which marketing campaigns have CAC above $80 and CTR below 2%?" | `ecommerce_analytics_query` |
-| 3 | "What are customers saying about our packaging in the last 30 days?" | `omnichannel_feedback_search` |
-| 4 | "Compare split shipment rates and freight costs across warehouses" | `ecommerce_analytics_query` |
-| 5 | "Is our SUMMER_SALE campaign messaging aligned with what customers say?" | `marketing_content_search` + `omnichannel_feedback_search` |
-| 6 | "What is the industry average return rate for e-commerce in 2024?" | `web_market_search` |
-| 7 | "Which customers acquired via Instagram have the highest 90-day CLV?" | `ecommerce_analytics_query` |
-| 8 | "High freight costs on SKU-4421 — are customers complaining about it?" | `ecommerce_sql_query` + `omnichannel_feedback_search` |
-
-## Gemini Free Tier Limits and Caching
-
-The Google Gemini free tier has rate limits:
-- **gemini-2.5-flash-lite**: 15 RPM, 1M TPM
-
-**How caching mitigates these:**
-- All tool results are cached to disk via `diskcache` with configurable TTLs
-- Repeated identical queries hit the cache and make **zero** LLM/API calls
-- RAG and SQL caches default to 1-hour TTL; web search to 30-minute TTL
-- Cache is disk-backed and survives server restarts
-- Disable caching by setting `CACHE_ENABLED=false` in `.env`
-
-## Troubleshooting
-
-### Supabase PGRST202 Schema Cache Error
-
-If you see `PGRST202` errors, your Supabase schema cache is stale:
-
-1. Go to **Supabase Dashboard → Settings → API**
-2. Click **Reload schema cache**
-3. Or restart the PostgREST service
-
-### Gemini Quota Exhaustion
-
-If you hit rate limits:
-
-1. Wait 60 seconds and retry
-2. Use narrower filters (specific campaign, date range, SKU) to reduce token usage
-3. Enable caching (`CACHE_ENABLED=true`) to avoid repeated calls
-4. Consider upgrading to a paid Gemini plan for higher limits
-
-### Embedding Model First-Run Download
-
-On first startup, `sentence-transformers` downloads the embedding (~22 MB)
-and reranker (~22 MB) models. This requires internet access and may take
-1-2 minutes. Subsequent starts load from cache (~5 seconds).
-
-### Port Already In Use
-
-If Streamlit says port 8501 is in use:
-
-```bash
-streamlit run ui/streamlit_app.py --server.port 8502
-```
-
-## Project Structure
-
-```
-├── src/
-│   ├── agent/
-│   │   ├── __init__.py
-│   │   └── primary_agent.py        # AgentExecutor + memory wiring
-│   ├── tools/
-│   │   ├── __init__.py
-│   │   ├── rag_tools.py            # Tool 1 + Tool 2 (vector search)
-│   │   ├── sql_tools.py            # Tool 3 + Tool 4 (SQL queries)
-│   │   └── tavily_tool.py          # Tool 5 (web search)
-│   ├── memory/
-│   │   ├── __init__.py
-│   │   └── session_memory.py       # ConversationSummaryBufferMemory factory
-│   ├── db/
-│   │   ├── __init__.py
-│   │   └── supabase_client.py      # Singleton Supabase client
-│   ├── embeddings/
-│   │   ├── __init__.py
-│   │   ├── encoder.py              # SentenceTransformer singleton
-│   │   └── reranker.py             # CrossEncoder singleton
-│   ├── cache/
-│   │   ├── __init__.py
-│   │   └── response_cache.py       # diskcache wrapper
-│   ├── models/
-│   │   ├── __init__.py
-│   │   ├── tool_inputs.py          # Pydantic v2 input models
-│   │   └── tool_outputs.py         # Pydantic v2 output models
-│   ├── utils/
-│   │   ├── __init__.py
-│   │   ├── token_budget.py         # compress_sql_rows, compress_rag_chunks
-│   │   └── retry.py                # exponential_backoff decorator
-│   └── config.py                   # pydantic-settings Settings class
-├── ui/
-│   ├── __init__.py
-│   └── streamlit_app.py            # Main Streamlit chat interface
-├── tests/
-│   ├── unit/
-│   │   ├── test_rag_tools.py
-│   │   ├── test_sql_tools.py
-│   │   ├── test_tavily_tool.py
-│   │   └── test_token_budget.py
-│   ├── integration/
-│   │   └── test_primary_agent.py
-│   └── conftest.py
-├── assets/
-│   └── sample_data/
-│       ├── feedback_sample.json
-│       └── orders_sample.csv
-├── .env.example
-├── requirements.txt
-└── README.md
-```
+**Future Improvements:**
+- Integrate Supabase Authentication to allow for cross-device, persistent conversation storage across multiple analyst accounts.
+- Expand the existing vector database chunks to support indexing large multi-page PDF strategy reports.

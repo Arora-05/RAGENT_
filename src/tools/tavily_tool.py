@@ -12,41 +12,17 @@ format with URLs → cache write.
 from __future__ import annotations
 
 import logging
-import threading
 from typing import Any
 
 from langchain.tools import tool
-from langchain_google_genai import ChatGoogleGenerativeAI
 
 from src.cache import response_cache as cache
 from src.config import settings
+from src.llm import get_sub_llm
 from src.models.tool_inputs import TavilySearchInput
 from src.utils.retry import exponential_backoff
 
 logger = logging.getLogger(__name__)
-
-# ── Shared sub-LLM singleton (lazy, thread-safe) ─────────────────────
-_sub_llm: ChatGoogleGenerativeAI | None = None
-_sub_llm_lock = threading.Lock()
-
-
-def _get_sub_llm() -> ChatGoogleGenerativeAI:
-    """Return a thread-safe singleton sub-agent LLM for query rewriting.
-
-    Returns:
-        Shared :class:`ChatGoogleGenerativeAI` instance.
-    """
-    global _sub_llm
-    if _sub_llm is None:
-        with _sub_llm_lock:
-            if _sub_llm is None:
-                _sub_llm = ChatGoogleGenerativeAI(
-                    model=settings.sub_agent_model,
-                    google_api_key=settings.google_api_key,
-                    temperature=0.0,
-                    max_output_tokens=100,
-                )
-    return _sub_llm
 
 
 @tool("web_market_search", args_schema=TavilySearchInput)
@@ -81,8 +57,11 @@ def web_market_search(
             logger.info("Cache hit for web search.")
             return cached
 
-        # Step 2: Rewrite question into an optimal web search query
+        # Step 2: Check domain safety and rewrite question
         search_query = _rewrite_query(query)
+        if search_query.strip() == "REJECTED_DOMAIN":
+            logger.warning("Query rejected by domain filter: %s", query)
+            return "Error: Question is not related to e-commerce, retail, or business intelligence. Web search declined."
 
         # Step 3: Execute Tavily search
         raw_results = _execute_tavily_search(search_query, search_depth, max_results)
@@ -115,11 +94,14 @@ def _rewrite_query(query: str) -> str:
         A concise, optimised web search query string (max ~12 words).
     """
     prompt = (
-        "Rewrite the following analyst question as a concise, effective "
-        "web search query of at most 12 words. Return only the rewritten "
-        f"query, nothing else.\n\nQuestion: {query}"
+        "You are an E-Commerce Business Intelligence agent. You must ONLY process queries strictly related "
+        "to e-commerce, retail, market competitors, supply chain, or financial metrics. "
+        "If the following question is UNRELATED to business domains, return EXACTLY: 'REJECTED_DOMAIN'. "
+        "Otherwise, rewrite the analyst question as a concise, effective web search query of at most 12 words. "
+        "Return ONLY the rewritten query or 'REJECTED_DOMAIN'.\n\n"
+        f"Question: {query}"
     )
-    search_query: str = _get_sub_llm().invoke(prompt).content.strip()
+    search_query: str = get_sub_llm().invoke(prompt).content.strip()
     logger.info("Rewritten search query: %r", search_query)
     return search_query or query  # fall back to original if rewriter returns empty
 
